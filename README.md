@@ -106,6 +106,9 @@ All services are available under the `napper.` domain:
 | `napper.log_sleep_end` | Close an open nap (supports `log_id: current`) |
 | `napper.log_wake_up` | Log a wake up event |
 | `napper.log_bedtime` | Log a bedtime event |
+| `napper.log_night_waking_start` | Open a night waking log when the baby wakes during the night |
+| `napper.log_night_waking_end` | Close an open night waking log (supports `log_id: current`) |
+| `napper.log_night_waking` | Log a completed night waking with `start` and `end` timestamps |
 | `napper.log_nursing` | Log a nursing session |
 | `napper.delete_log` | Delete a log entry by ID |
 | `napper.get_logs` | Retrieve logs, optionally filtered by category |
