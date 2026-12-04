@@ -43,6 +43,9 @@ SERVICE_NAMES = [
     "log_sleep_end",
     "log_wake_up",
     "log_bedtime",
+    "log_night_waking_start",
+    "log_night_waking_end",
+    "log_night_waking",
     "log_nursing",
     "delete_log",
     "get_logs",
@@ -79,6 +82,23 @@ LOG_WAKE_UP_SCHEMA = vol.Schema({
 LOG_BEDTIME_SCHEMA = vol.Schema({
     vol.Optional("comment", default=""): str,
     vol.Optional("timestamp"): str,
+})
+
+LOG_NIGHT_WAKING_START_SCHEMA = vol.Schema({
+    vol.Optional("comment", default=""): str,
+    vol.Optional("timestamp"): str,
+})
+
+LOG_NIGHT_WAKING_END_SCHEMA = vol.Schema({
+    vol.Optional("log_id", default="current"): str,
+    vol.Optional("comment", default=""): str,
+    vol.Optional("timestamp"): str,
+})
+
+LOG_NIGHT_WAKING_SCHEMA = vol.Schema({
+    vol.Optional("start"): str,
+    vol.Optional("end"): str,
+    vol.Optional("comment", default=""): str,
 })
 
 LOG_NURSING_SCHEMA = vol.Schema({
@@ -368,6 +388,140 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
         await coordinator.async_request_refresh()
         
         return {"log_id": log_id, "success": True}
+
+    async def log_night_waking_start(call: ServiceCall) -> ServiceResponse:
+        """Log the start of a night waking event."""
+        comment = call.data.get("comment", "")
+        timestamp = _get_current_timestamp(call.data.get("timestamp"))
+
+        user_id = coordinator.entry.data.get(CONF_USER_ID, "")
+        log_id = _generate_log_id(LOG_CATEGORY_NIGHT_WAKING)
+
+        payload = {
+            "id": log_id,
+            "start": timestamp,
+            "end": timestamp,
+            "category": LOG_CATEGORY_NIGHT_WAKING,
+            "comment": comment,
+            "isOpen": True,
+            "createdByUserId": user_id,
+            "skipped": False,
+        }
+
+        await _make_api_request(
+            hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
+        )
+
+        await coordinator.async_request_refresh()
+
+        return {"log_id": log_id, "success": True}
+
+    async def log_night_waking_end(call: ServiceCall) -> ServiceResponse:
+        """Close an open night waking log."""
+        log_id = call.data.get("log_id") or "current"
+        comment = call.data.get("comment", "")
+        timestamp = _get_current_timestamp(call.data.get("timestamp"))
+
+        def _find_waking_log(logs: list[dict[str, Any]]) -> dict[str, Any] | None:
+            if log_id == "current":
+                for log in logs:
+                    if (
+                        log.get("category") == LOG_CATEGORY_NIGHT_WAKING
+                        and log.get("isOpen", False)
+                    ):
+                        return log
+                return None
+            for log in logs:
+                if log.get("id") == log_id:
+                    if log.get("category") != LOG_CATEGORY_NIGHT_WAKING:
+                        raise HomeAssistantError(
+                            f"Log '{log_id}' is not a {LOG_CATEGORY_NIGHT_WAKING} entry"
+                        )
+                    return log
+            return None
+
+        if not coordinator.data:
+            await coordinator.async_request_refresh()
+
+        all_logs = coordinator.data.get("all_logs", []) if coordinator.data else []
+        waking_log = _find_waking_log(all_logs)
+
+        if waking_log is None:
+            await coordinator.async_request_refresh()
+            all_logs = coordinator.data.get("all_logs", []) if coordinator.data else []
+            waking_log = _find_waking_log(all_logs)
+
+        if waking_log is None:
+            raise HomeAssistantError(
+                f"No matching night waking log found for log_id '{log_id}'"
+            )
+
+        existing_comment = waking_log.get("comment", "")
+        if comment:
+            merged_comment = (
+                f"{existing_comment} - {comment}" if existing_comment else comment
+            )
+        else:
+            merged_comment = existing_comment
+
+        payload = {
+            **waking_log,
+            "end": timestamp,
+            "isOpen": False,
+            "comment": merged_comment,
+        }
+
+        await _make_api_request(
+            hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
+        )
+
+        await coordinator.async_request_refresh()
+
+        return {"log_id": waking_log.get("id"), "success": True}
+
+    async def log_night_waking(call: ServiceCall) -> ServiceResponse:
+        """Log a completed night waking event with start and end timestamps."""
+        comment = call.data.get("comment", "")
+        start_ts = _get_current_timestamp(call.data.get("start"))
+        end_ts = call.data.get("end") or start_ts
+
+        try:
+            start_dt = datetime.fromisoformat(start_ts.replace("Z", "+00:00"))
+            end_dt = datetime.fromisoformat(end_ts.replace("Z", "+00:00"))
+        except ValueError:
+            start_dt = end_dt = None
+
+        if (
+            start_dt is not None
+            and end_dt is not None
+            and (start_dt.tzinfo is None) == (end_dt.tzinfo is None)
+            and end_dt < start_dt
+        ):
+            raise HomeAssistantError(
+                "Night waking end timestamp cannot be earlier than start timestamp"
+            )
+
+        user_id = coordinator.entry.data.get(CONF_USER_ID, "")
+        log_id = _generate_log_id(LOG_CATEGORY_NIGHT_WAKING)
+
+        payload = {
+            "id": log_id,
+            "start": start_ts,
+            "end": end_ts,
+            "category": LOG_CATEGORY_NIGHT_WAKING,
+            "comment": comment,
+            "isOpen": False,
+            "createdByUserId": user_id,
+            "skipped": False,
+        }
+
+        await _make_api_request(
+            hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
+        )
+
+        await coordinator.async_request_refresh()
+
+        return {"log_id": log_id, "success": True}
     
     async def log_nursing(call: ServiceCall) -> ServiceResponse:
         """Log nursing session."""
@@ -479,6 +633,30 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
         "log_bedtime",
         log_bedtime,
         schema=LOG_BEDTIME_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        "log_night_waking_start",
+        log_night_waking_start,
+        schema=LOG_NIGHT_WAKING_START_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        "log_night_waking_end",
+        log_night_waking_end,
+        schema=LOG_NIGHT_WAKING_END_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        "log_night_waking",
+        log_night_waking,
+        schema=LOG_NIGHT_WAKING_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
     

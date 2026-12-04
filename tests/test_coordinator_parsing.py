@@ -133,7 +133,9 @@ class TestNapScheduleMatching:
 
         local_tz = dt_util.now().tzinfo
         # Nap start expressed in the *runner's* local time (CI is UTC, hosts may not be)
-        nap_start = dt_util.now().replace(hour=10, minute=46, second=17, microsecond=127000)
+        nap_start = dt_util.now().replace(
+            year=2026, month=10, day=1, hour=10, minute=46, second=17, microsecond=127000
+        )
         nap_log = {"id": "nap1", "category": "NAP", "isOpen": True,
                    "start": nap_start.isoformat()}
         schedule_items = [
@@ -152,7 +154,9 @@ class TestNapScheduleMatching:
         from homeassistant.util import dt as dt_util
 
         # Nap start in the runner's local time; schedule item is 4 hours later
-        nap_start = dt_util.now().replace(hour=10, minute=46, second=17, microsecond=127000)
+        nap_start = dt_util.now().replace(
+            year=2026, month=10, day=1, hour=10, minute=46, second=17, microsecond=127000
+        )
         nap_log = {"id": "nap1", "start": nap_start.isoformat()}
         schedule_items = [{"type": "NAP", "time": "2026-10-01T15:00:00.000", "duration": 60}]
         merged = coord._match_nap_with_schedule(nap_log, schedule_items)

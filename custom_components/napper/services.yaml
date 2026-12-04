@@ -136,6 +136,70 @@ log_bedtime:
       selector:
         text:
 
+log_night_waking_start:
+  name: Log Night Waking Start
+  description: Log when baby wakes up during the night (opens a night waking entry)
+  fields:
+    comment:
+      name: Comment
+      description: Optional note about the night waking
+      required: false
+      selector:
+        text:
+    timestamp:
+      name: Timestamp
+      description: When the night waking started (ISO 8601 format, optional)
+      required: false
+      selector:
+        text:
+
+log_night_waking_end:
+  name: Log Night Waking End
+  description: Close an open night waking entry when baby goes back to sleep
+  fields:
+    log_id:
+      name: Log ID
+      description: ID of the night waking log to close, or "current" (default) to close the currently open night waking
+      required: false
+      default: current
+      selector:
+        text:
+    comment:
+      name: Comment
+      description: Optional note appended when closing the night waking
+      required: false
+      selector:
+        text:
+    timestamp:
+      name: Timestamp
+      description: When the night waking ended (ISO 8601 format, optional)
+      required: false
+      selector:
+        text:
+
+log_night_waking:
+  name: Log Night Waking
+  description: Log a completed night waking entry with start and end timestamps
+  fields:
+    start:
+      name: Start
+      description: When the night waking started (ISO 8601 format, optional; defaults to now)
+      required: false
+      selector:
+        text:
+    end:
+      name: End
+      description: When the night waking ended (ISO 8601 format, optional; defaults to start)
+      required: false
+      selector:
+        text:
+    comment:
+      name: Comment
+      description: Optional note about the night waking
+      required: false
+      selector:
+        text:
+
 log_nursing:
   name: Log Nursing
   description: Log a nursing session
@@ -187,5 +251,7 @@ get_logs:
               value: BED_TIME
             - label: Woke Up
               value: WOKE_UP
+            - label: Night Waking
+              value: NIGHT_WAKING
             - label: Nursing
               value: NURSING

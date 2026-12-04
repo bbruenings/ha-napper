@@ -32,6 +32,11 @@ if _STUB:
     # --- homeassistant.core --------------------------------------------------
     core = _module("homeassistant.core")
     core.HomeAssistant = type("HomeAssistant", (), {})
+    core.ServiceCall = type("ServiceCall", (), {})
+    core.ServiceResponse = dict
+    core.SupportsResponse = types.SimpleNamespace(
+        NONE="none", OPTIONAL="optional", ONLY="only"
+    )
     core.callback = lambda fn: fn
     ha.core = core
 
@@ -164,6 +169,10 @@ class _CompletedStub:
     ac = _module("homeassistant.helpers.aiohttp_client")
     ac.async_get_clientsession = lambda hass, verify_ssl=True: None
     helpers.aiohttp_client = ac
+
+    ht = _module("homeassistant.helpers.typing")
+    ht.ConfigType = dict
+    helpers.typing = ht
 
     # --- homeassistant.util.dt -----------------------------------------------
     util = _module("homeassistant.util")
