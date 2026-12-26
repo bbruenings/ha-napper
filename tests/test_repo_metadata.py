@@ -45,6 +45,7 @@ def test_services_yaml_valid_and_complete():
         "log_wake_up",
         "log_bedtime",
         "log_nursing",
+        "update_log",
         "delete_log",
         "get_logs",
     }

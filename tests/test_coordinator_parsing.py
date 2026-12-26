@@ -66,6 +66,48 @@ class TestBabySleeping:
         )
         assert result["baby_sleeping"] is True
 
+    def test_re_created_bedtime_before_wake_up_means_awake(self):
+        """Editing last night's bedtime in the morning must not restart the night."""
+        coord = make_coordinator()
+        result = coord._parse_api_response(
+            {
+                "logs": [
+                    {
+                        "category": "BED_TIME",
+                        "start": "2026-09-30T19:15:00.000+02:00",
+                        "createdAt": "2026-10-01T09:00:00.000Z",
+                    },
+                    {
+                        "category": "WOKE_UP",
+                        "start": "2026-10-01T05:30:00.000+02:00",
+                        "createdAt": "2026-10-01T03:00:00.000Z",
+                    },
+                ],
+                "scheduleItems": [],
+            }
+        )
+        assert result["baby_sleeping"] is False
+
+    def test_back_filled_bedtime_is_not_the_last_bedtime(self):
+        coord = make_coordinator()
+        logs = [
+            {
+                "id": "older",
+                "category": "BED_TIME",
+                "start": "2026-09-29T19:15:00.000+02:00",
+                "createdAt": "2026-10-01T09:00:00.000Z",
+            },
+            {
+                "id": "latest",
+                "category": "BED_TIME",
+                "start": "2026-09-30T19:00:00.000+02:00",
+                "createdAt": "2026-09-30T17:00:00.000Z",
+            },
+        ]
+        result = coord._parse_api_response({"logs": logs, "scheduleItems": []})
+        assert result["last_bedtime"]["id"] == "latest"
+        assert result["baby_sleeping"] is True
+
     def test_no_logs_means_awake(self):
         coord = make_coordinator()
         result = coord._parse_api_response({"logs": [], "scheduleItems": []})
@@ -137,8 +179,8 @@ class TestNapScheduleMatching:
         nap_log = {"id": "nap1", "category": "NAP", "isOpen": True,
                    "start": nap_start.isoformat()}
         schedule_items = [
-            {"type": "NAP", "time": "2026-10-01T10:57:00.000", "duration": 90, "napNumber": 2},
-            {"type": "NAP", "time": "2026-10-01T14:00:00.000", "duration": 60, "napNumber": 3},
+            {"type": "NAP", "time": f"{nap_start:%Y-%m-%d}T10:57:00.000", "duration": 90, "napNumber": 2},
+            {"type": "NAP", "time": f"{nap_start:%Y-%m-%d}T14:00:00.000", "duration": 60, "napNumber": 3},
         ]
         merged = coord._match_nap_with_schedule(nap_log, schedule_items)
         assert merged["scheduled_duration"] == 90

@@ -193,7 +193,9 @@ Log when baby starts sleeping.
 Log when baby wakes up from sleep.
 
 **Fields:**
-- `log_id` (required): ID of the nap log to close
+- `log_id` (optional): ID of the open nap log to close, or `current`. Fails if that nap is not open. Without it, a wake up event is logged.
+- `comment` (optional): Note
+- `timestamp` (optional): ISO 8601 timestamp
 
 ### `napper.log_wake_up`
 
@@ -218,6 +220,16 @@ Log a nursing session.
 **Fields:**
 - `comment` (optional): Note
 - `timestamp` (optional): ISO 8601 timestamp
+
+### `napper.update_log`
+
+Change an existing log entry in place.
+
+**Fields:**
+- `log_id` (required): ID of the log to change
+- `start` (optional): New ISO 8601 start time
+- `end` (optional): New ISO 8601 end time, for finished naps only
+- `comment` (optional): New note, replacing the current one
 
 ### `napper.delete_log`
 

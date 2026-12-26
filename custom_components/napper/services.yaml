@@ -85,7 +85,7 @@ log_sleep_end:
   fields:
     log_id:
       name: Log ID
-      description: ID of the nap log to close, or "current" to close the currently open nap. If not provided, creates a new wake up event.
+      description: ID of the nap log to close, or "current" to close the currently open nap. Fails if that nap is not open. If not provided, creates a new wake up event.
       required: false
       selector:
         text:
@@ -149,6 +149,35 @@ log_nursing:
     timestamp:
       name: Timestamp
       description: When nursing occurred (ISO 8601 format, optional)
+      required: false
+      selector:
+        text:
+
+update_log:
+  name: Update Log
+  description: Change an existing log entry in Napper without deleting it
+  fields:
+    log_id:
+      name: Log ID
+      description: ID of the log to change
+      required: true
+      selector:
+        text:
+    start:
+      name: Start
+      description: New start time (ISO 8601 format, optional)
+      required: false
+      selector:
+        text:
+    end:
+      name: End
+      description: New end time of a finished nap (ISO 8601 format, optional)
+      required: false
+      selector:
+        text:
+    comment:
+      name: Comment
+      description: New note, replacing the current one (optional)
       required: false
       selector:
         text:

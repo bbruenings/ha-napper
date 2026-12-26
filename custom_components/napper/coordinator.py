@@ -45,6 +45,29 @@ def is_permanent_refresh_error(status: int, data: dict | None) -> bool:
     return "refresh token" in message or "token-mismatch" in message
 
 
+def _event_time(log: dict) -> datetime:
+    """Return when a logged event happened.
+
+    createdAt only says when the log was written, which is later than the event
+    for logs that were back-filled or edited.
+    """
+    for key in ("start", "createdAt"):
+        try:
+            return datetime.fromisoformat(log[key].replace("Z", "+00:00")).astimezone()
+        except (KeyError, AttributeError, ValueError):
+            continue
+    return datetime.fromtimestamp(0).astimezone()
+
+
+def _latest_log(logs: list[dict], category: str) -> dict | None:
+    """Return the log of this category whose event happened last."""
+    return max(
+        (log for log in logs if log.get("category") == category),
+        key=_event_time,
+        default=None,
+    )
+
+
 class NapperDataUpdateCoordinator(DataUpdateCoordinator):
     """Coordinator to manage data updates from Napper API."""
 
@@ -264,32 +287,18 @@ class NapperDataUpdateCoordinator(DataUpdateCoordinator):
                 current_nap = self._match_nap_with_schedule(log, schedule_items)
                 break
         
-        # If no open NAP, check if bedtime was started but not yet woken up
-        if not baby_sleeping:
-            last_bedtime_log = None
-            last_wake_up_log = None
-            for log in logs:
-                if log.get("category") == "BED_TIME" and last_bedtime_log is None:
-                    last_bedtime_log = log
-                elif log.get("category") == "WOKE_UP" and last_wake_up_log is None:
-                    last_wake_up_log = log
-            
-            # Baby is sleeping if bedtime was logged and no wake-up since then
-            if last_bedtime_log is not None:
-                bedtime_created = last_bedtime_log.get("createdAt", "")
-                if last_wake_up_log is None:
-                    baby_sleeping = True
-                else:
-                    wake_up_created = last_wake_up_log.get("createdAt", "")
-                    # Compare timestamps - bedtime after wake-up means still sleeping
-                    if bedtime_created > wake_up_created:
-                        baby_sleeping = True
+        last_wake_up = _latest_log(logs, "WOKE_UP")
+        last_bedtime = _latest_log(logs, "BED_TIME")
+        
+        # If no open NAP, the baby sleeps when bedtime is later than the last wake-up
+        if not baby_sleeping and last_bedtime is not None:
+            baby_sleeping = last_wake_up is None or (
+                _event_time(last_bedtime) > _event_time(last_wake_up)
+            )
         
         # Get most recent logs by category
         last_diaper = None
         last_solids = None
-        last_wake_up = None
-        last_bedtime = None
         last_nursing = None
         
         # Track last diaper change by type
@@ -315,10 +324,6 @@ class NapperDataUpdateCoordinator(DataUpdateCoordinator):
                     last_dirty_diaper = log
             elif category == "SOLIDS" and last_solids is None:
                 last_solids = log
-            elif category == "WOKE_UP" and last_wake_up is None:
-                last_wake_up = log
-            elif category == "BED_TIME" and last_bedtime is None:
-                last_bedtime = log
             elif category == "NURSING" and last_nursing is None:
                 last_nursing = log
         

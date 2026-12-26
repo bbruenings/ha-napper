@@ -33,6 +33,9 @@ if _STUB:
     core = _module("homeassistant.core")
     core.HomeAssistant = type("HomeAssistant", (), {})
     core.callback = lambda fn: fn
+    core.ServiceCall = type("ServiceCall", (), {})
+    core.ServiceResponse = dict
+    core.SupportsResponse = type("SupportsResponse", (), {"ONLY": "only", "OPTIONAL": "optional"})
     ha.core = core
 
     # --- homeassistant.data_entry_flow ---------------------------------------
@@ -49,7 +52,11 @@ if _STUB:
     class ConfigEntryAuthFailed(HomeAssistantError):
         """Stub: raised when credentials must be re-entered."""
 
+    class ServiceValidationError(HomeAssistantError):
+        """Stub: raised when a service is called with unusable input."""
+
     exc.HomeAssistantError = HomeAssistantError
+    exc.ServiceValidationError = ServiceValidationError
     exc.ConfigEntryAuthFailed = ConfigEntryAuthFailed
     ha.exceptions = exc
 
@@ -160,6 +167,10 @@ class _CompletedStub:
     uc.DataUpdateCoordinator = DataUpdateCoordinator
     uc.UpdateFailed = UpdateFailed
     helpers.update_coordinator = uc
+
+    typing_mod = _module("homeassistant.helpers.typing")
+    typing_mod.ConfigType = dict
+    helpers.typing = typing_mod
 
     ac = _module("homeassistant.helpers.aiohttp_client")
     ac.async_get_clientsession = lambda hass, verify_ssl=True: None
