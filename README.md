@@ -107,6 +107,7 @@ All services are available under the `napper.` domain:
 | `napper.log_wake_up` | Log a wake up event |
 | `napper.log_bedtime` | Log a bedtime event |
 | `napper.log_nursing` | Log a nursing session |
+| `napper.update_log` | Change the start, end or comment of an existing log |
 | `napper.delete_log` | Delete a log entry by ID |
 | `napper.get_logs` | Retrieve logs, optionally filtered by category |
 

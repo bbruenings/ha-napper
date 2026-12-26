@@ -9,7 +9,7 @@ import aiohttp
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -44,6 +44,7 @@ SERVICE_NAMES = [
     "log_wake_up",
     "log_bedtime",
     "log_nursing",
+    "update_log",
     "delete_log",
     "get_logs",
 ]
@@ -86,9 +87,23 @@ LOG_NURSING_SCHEMA = vol.Schema({
     vol.Optional("timestamp"): str,
 })
 
+UPDATE_LOG_SCHEMA = vol.Schema({
+    vol.Required("log_id"): str,
+    vol.Optional("start"): str,
+    vol.Optional("end"): str,
+    vol.Optional("comment"): str,
+})
+
 DELETE_LOG_SCHEMA = vol.Schema({
     vol.Required("log_id"): str,
 })
+
+# Napper keeps a single log of these categories per calendar day and derives
+# its ID from the date, so writing one replaces the log already on that day.
+ONE_PER_DAY_CATEGORIES = (LOG_CATEGORY_BED_TIME, LOG_CATEGORY_WOKE_UP)
+
+# Fields the server assigns; they must not be copied into a new log.
+SERVER_FIELDS = ("createdAt", "updatedAt", "sortKey", "sortKey2")
 
 GET_LOGS_SCHEMA = vol.Schema({
     vol.Optional("category"): str,
@@ -102,6 +117,37 @@ def _get_current_timestamp(timestamp_str: str | None) -> str:
     
     now = datetime.now().astimezone()
     return now.isoformat(timespec='milliseconds')
+
+
+def _parse_log_time(value: str) -> datetime:
+    """Parse an ISO 8601 service argument, treating naive times as local."""
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+    except ValueError as err:
+        raise ServiceValidationError(f"Invalid ISO 8601 timestamp: {value}") from err
+
+
+def _find_log(logs: list[dict], log_id: str) -> dict | None:
+    """Return the log with this ID, or the open nap for "current"."""
+    for log in logs:
+        if log_id == "current":
+            if log.get("category") == LOG_CATEGORY_NAP and log.get("isOpen", False):
+                return log
+        elif log.get("id") == log_id:
+            return log
+    return None
+
+
+async def _fetch_logs(coordinator: NapperDataUpdateCoordinator) -> list[dict]:
+    """Return the logs as they are now, not as the last poll saw them.
+
+    async_request_refresh is debounced by Home Assistant for 10 seconds, so a
+    log written moments ago would be missing from the cached data.
+    """
+    await coordinator.async_refresh()
+    if not coordinator.last_update_success or not coordinator.data:
+        raise HomeAssistantError("Could not read the current logs from Napper")
+    return coordinator.data.get("all_logs", [])
 
 
 def _generate_log_id(category: str) -> str:
@@ -143,9 +189,23 @@ async def _make_api_request(
         else:
             raise ValueError(f"Unsupported HTTP method: {method}")
             
+    except TimeoutError as err:
+        _LOGGER.error("API request timed out: %s %s", method, endpoint)
+        raise HomeAssistantError("Napper did not respond in time") from err
+    except aiohttp.ClientResponseError as err:
+        if method == "DELETE" and err.status == 404:
+            # Already gone, which is what the caller asked for.
+            return {}
+        _LOGGER.error("API request failed: %s", err)
+        if err.status == 409:
+            raise HomeAssistantError(
+                "Napper rejected the log because of a conflict; "
+                "another nap may still be open"
+            ) from err
+        raise HomeAssistantError(f"API request failed: {err}") from err
     except aiohttp.ClientError as err:
         _LOGGER.error("API request failed: %s", err)
-        raise HomeAssistantError(f"API request failed: {err}")
+        raise HomeAssistantError(f"API request failed: {err}") from err
     finally:
         await session.close()
 
@@ -179,7 +239,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
         )
         
         # Force a refresh of the coordinator
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
         
         return {"log_id": log_id, "success": True}
     
@@ -206,7 +266,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
             hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
         )
         
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
         
         return {"log_id": log_id, "success": True}
     
@@ -233,7 +293,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
             hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
         )
         
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
         
         return {"log_id": log_id, "success": True}
     
@@ -245,55 +305,33 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
         
         user_id = coordinator.entry.data.get(CONF_USER_ID, "")
         
-        # If log_id is provided, update the existing nap log to close it
+        # If log_id is provided, update the existing nap log to close it.
+        # Never fall back to a WOKE_UP log: it would replace the real one.
         if log_id:
-            # Fetch the existing nap log to update it
-            try:
-                # Get current logs to find the nap
-                if not coordinator.data:
-                    await coordinator.async_request_refresh()
-                
-                all_logs = coordinator.data.get("all_logs", []) if coordinator.data else []
-                
-                # Find the open nap log
-                nap_log = None
-                if log_id == "current":
-                    # Find the currently open nap
-                    for log in all_logs:
-                        if log.get("category") == LOG_CATEGORY_NAP and log.get("isOpen", False):
-                            nap_log = log
-                            break
-                else:
-                    # Use the provided log_id
-                    for log in all_logs:
-                        if log.get("id") == log_id:
-                            nap_log = log
-                            break
-                
-                if nap_log:
-                    # Update the existing nap log to close it
-                    payload = {
-                        **nap_log,
-                        "end": timestamp,
-                        "isOpen": False,
-                        "comment": nap_log.get("comment", "") + (" - " + comment if comment else ""),
-                    }
-                    
-                    result = await _make_api_request(
-                        hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
-                    )
-                    
-                    await coordinator.async_request_refresh()
-                    
-                    return {"log_id": nap_log.get("id"), "success": True, "action": "closed_nap"}
-                else:
-                    _LOGGER.warning("No open nap log found with id %s", log_id)
-                    # Fall through to create WOKE_UP entry
-            except Exception as err:
-                _LOGGER.error("Error closing nap log: %s", err)
-                # Fall through to create WOKE_UP entry
+            nap_log = _find_log(await _fetch_logs(coordinator), log_id)
+            if nap_log is None:
+                raise ServiceValidationError(f"No open nap log found with id {log_id}")
+            if nap_log.get("category") != LOG_CATEGORY_NAP or not nap_log.get("isOpen", False):
+                raise ServiceValidationError(
+                    f"Log {log_id} is not an open nap; use update_log to change it"
+                )
+            
+            payload = {
+                **nap_log,
+                "end": timestamp,
+                "isOpen": False,
+                "comment": (nap_log.get("comment") or "") + (" - " + comment if comment else ""),
+            }
+            
+            await _make_api_request(
+                hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
+            )
+            
+            await coordinator.async_refresh()
+            
+            return {"log_id": nap_log.get("id"), "success": True, "action": "closed_nap"}
         
-        # If no log_id or failed to find nap, create a WOKE_UP entry
+        # If no log_id is provided, create a WOKE_UP entry
         woke_up_id = _generate_log_id(LOG_CATEGORY_WOKE_UP)
         
         payload = {
@@ -311,7 +349,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
             hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
         )
         
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
         
         return {"log_id": woke_up_id, "success": True, "action": "created_wake_up"}
     
@@ -338,7 +376,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
             hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
         )
         
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
         
         return {"log_id": log_id, "success": True}
     
@@ -365,7 +403,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
             hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
         )
         
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
         
         return {"log_id": log_id, "success": True}
     
@@ -392,9 +430,73 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
             hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
         )
         
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
         
         return {"log_id": log_id, "success": True}
+    
+    async def update_log(call: ServiceCall) -> ServiceResponse:
+        """Change an existing log without deleting it first."""
+        log_id = call.data["log_id"]
+        start = call.data.get("start")
+        end = call.data.get("end")
+        comment = call.data.get("comment")
+        
+        if start is None and end is None and comment is None:
+            raise ServiceValidationError("Provide start, end or comment to change")
+        for value in (start, end):
+            if value is not None:
+                _parse_log_time(value)
+        
+        logs = await _fetch_logs(coordinator)
+        log = _find_log(logs, log_id)
+        if log is None:
+            raise ServiceValidationError(f"No log found with id {log_id}")
+        
+        category = log.get("category")
+        payload = {**log}
+        if comment is not None:
+            payload["comment"] = comment
+        
+        if category == LOG_CATEGORY_NAP and not log.get("isOpen", False):
+            payload["start"] = start or log["start"]
+            payload["end"] = end or log.get("end") or payload["start"]
+            if _parse_log_time(payload["end"]) < _parse_log_time(payload["start"]):
+                raise ServiceValidationError("A nap cannot end before it starts")
+        else:
+            if end is not None:
+                raise ServiceValidationError("Only a finished nap has an end time to change")
+            if start is not None:
+                # Open naps and point-in-time logs carry their start as end.
+                payload["start"] = payload["end"] = start
+        
+        moved_day = (
+            category in ONE_PER_DAY_CATEGORIES
+            and payload["start"][:10] != log["start"][:10]
+        )
+        if moved_day:
+            if any(
+                other.get("category") == category
+                and other["start"][:10] == payload["start"][:10]
+                for other in logs
+            ):
+                raise ServiceValidationError(
+                    f"There is already a {category} log on {payload['start'][:10]}"
+                )
+            payload = {k: v for k, v in payload.items() if k not in SERVER_FIELDS}
+            payload["id"] = _generate_log_id(category)
+        
+        await _make_api_request(
+            hass, coordinator, "PUT", f"/logs/{coordinator.baby_id}", payload
+        )
+        if moved_day:
+            # Delete last, so a failure can never lose the log.
+            await _make_api_request(
+                hass, coordinator, "DELETE", f"/logs/{coordinator.baby_id}/{log_id}"
+            )
+        
+        await coordinator.async_refresh()
+        
+        return {"success": True}
     
     async def delete_log(call: ServiceCall) -> ServiceResponse:
         """Delete a log entry."""
@@ -404,7 +506,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
             hass, coordinator, "DELETE", f"/logs/{coordinator.baby_id}/{log_id}"
         )
         
-        await coordinator.async_request_refresh()
+        await coordinator.async_refresh()
         
         return {"success": True}
     
@@ -413,7 +515,7 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
         category = call.data.get("category")
         
         if not coordinator.data:
-            await coordinator.async_request_refresh()
+            await coordinator.async_refresh()
         
         all_logs = coordinator.data.get("all_logs", []) if coordinator.data else []
         
@@ -487,6 +589,14 @@ async def async_register_services(hass: HomeAssistant, coordinator: NapperDataUp
         "log_nursing",
         log_nursing,
         schema=LOG_NURSING_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    
+    hass.services.async_register(
+        DOMAIN,
+        "update_log",
+        update_log,
+        schema=UPDATE_LOG_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
     
